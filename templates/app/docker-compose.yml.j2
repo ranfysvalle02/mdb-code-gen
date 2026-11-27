@@ -1,0 +1,31 @@
+services:
+  mongodb-atlas:
+    image: {{ atlas_image }}
+    hostname: mongodb-atlas
+    ports:
+      - "127.0.0.1:27017:27017"
+    environment:
+      MONGODB_INITDB_ROOT_USERNAME: admin
+      MONGODB_INITDB_ROOT_PASSWORD: ${MONGODB_ROOT_PASSWORD:?Set MONGODB_ROOT_PASSWORD in .env}
+    volumes:
+      - ./mongo-init:/docker-entrypoint-initdb.d:ro
+      - atlas_data:/data/db
+      - atlas_config:/data/configdb
+      - atlas_search:/data/mongot
+
+  app:
+    build: .
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      MONGODB_URI: mongodb://admin:${MONGODB_ROOT_PASSWORD:?Set MONGODB_ROOT_PASSWORD in .env}@mongodb-atlas:27017/?directConnection=true
+      MSTASH_API_URL: {{ mstash_api_url }}
+      MSTASH_APP_KEY: {{ mstash_app_key }}
+    depends_on:
+      mongodb-atlas:
+        condition: service_healthy
+
+volumes:
+  atlas_data:
+  atlas_config:
+  atlas_search:

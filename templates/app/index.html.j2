@@ -1,0 +1,346 @@
+{% import "partials/ui.html.j2" as ui %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{{ app_name }} &mdash; {{ brand.tagline }}</title>
+  <link rel="icon" type="image/svg+xml" href="{{ favicon_uri }}" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"></script>
+</head>
+<body class="bg-slate-50 text-slate-800 min-h-screen" x-data="appState()">
+
+  <nav class="bg-white border-b border-slate-200 px-6 py-3.5 flex items-center justify-between sticky top-0 z-10">
+    <div class="flex items-center gap-3.5">
+      <div class="shrink-0">{{ logo_svg | safe }}</div>
+      <div>
+        <h1 class="text-lg font-bold leading-tight text-slate-900">{{ app_name }}</h1>
+        <p class="text-xs text-slate-400">{{ brand.tagline }}</p>
+      </div>
+      <div class="flex gap-1.5 ml-6">
+        {% for page in pages %}
+        <a href="#{{ page.route }}" @click="route = '{{ page.route }}'"
+           :class="route === '{{ page.route }}' ? 'bg-{{ accent_color }}-600 text-white px-3.5 py-1.5 rounded-lg text-sm font-medium' : 'text-slate-600 hover:bg-slate-100 px-3.5 py-1.5 rounded-lg text-sm'">
+          {{ page.title }}
+        </a>
+        {% endfor %}
+      </div>
+    </div>
+    <div class="flex items-center gap-2">
+      <span x-show="user" x-cloak class="text-xs text-slate-500">
+        Signed in<template x-if="user?.username"><span> as <strong x-text="user.username"></strong></span></template>
+      </span>
+      <button @click="resetData()" :disabled="!loaded" class="text-xs text-slate-500 hover:text-slate-800 border px-3 py-1.5 rounded-lg">
+        Reset Demo
+      </button>
+      <button x-show="user" x-cloak @click="logout()" class="text-xs text-slate-500 hover:text-slate-800 border px-3 py-1.5 rounded-lg">
+        Log out
+      </button>
+    </div>
+  </nav>
+
+  <div x-show="!user" x-cloak class="fixed inset-0 bg-slate-900/70 flex items-center justify-center z-50">
+    <form @submit.prevent="submitAuth()" class="bg-white rounded-2xl shadow-xl p-6 w-80">
+      <h2 class="text-lg font-bold text-slate-900">{{ app_name }}</h2>
+      <p class="text-xs text-slate-500 mb-4" x-text="authMode === 'login' ? 'Sign in to continue' : 'Create your account'"></p>
+      <input type="email" x-model="authForm.email" required placeholder="Email"
+             class="border rounded-lg px-3 py-2 w-full text-sm mb-2" />
+      <input x-show="authMode === 'signup'" type="text" x-model="authForm.username" :required="authMode === 'signup'"
+             placeholder="Username" class="border rounded-lg px-3 py-2 w-full text-sm mb-2" />
+      <input type="password" x-model="authForm.password" required minlength="8" placeholder="Password"
+             class="border rounded-lg px-3 py-2 w-full text-sm mb-2" />
+      <p x-show="authError" x-text="authError" role="alert" class="text-xs text-red-600 mb-2"></p>
+      <button type="submit" :disabled="authBusy"
+              class="bg-{{ accent_color }}-600 text-white w-full py-2 rounded-lg text-sm font-medium hover:opacity-90"
+              x-text="authMode === 'login' ? 'Sign in' : 'Sign up'"></button>
+      <button type="button" @click="authMode = authMode === 'login' ? 'signup' : 'login'; authError = ''"
+              class="text-xs text-{{ accent_color }}-600 hover:underline mt-3 w-full"
+              x-text="authMode === 'login' ? 'New here? Create an account' : 'Have an account? Sign in'"></button>
+    </form>
+  </div>
+
+  <main class="max-w-6xl mx-auto p-6">
+    <div x-show="error" role="alert" class="mb-4 p-3 rounded bg-red-100 text-red-800">
+      <span x-text="error"></span>
+      <button @click="loadData()" class="ml-3 underline">Retry loading</button>
+    </div>
+    {% for page in pages %}
+    <section x-show="route === '{{ page.route }}'" x-cloak>
+      <div class="flex items-center justify-between mb-6">
+        <h2 class="text-2xl font-bold">{{ page.title }}</h2>
+        <span class="text-xs uppercase tracking-wider text-slate-400 bg-slate-200/70 px-2.5 py-1 rounded">
+          {{ page.view if page.type == "crud" else "overview" }} view
+        </span>
+      </div>
+
+      {% if page.type == "dashboard" %}
+        {{ ui.render_dashboard(page, pages, accent_color, brand) }}
+      {% elif page.type == "crud" %}
+        <form @submit.prevent="addItem('{{ page.entity }}')" class="bg-white p-4 rounded-xl shadow-sm border border-slate-100 mb-6 flex flex-wrap gap-3">
+          {% for f in page.fields %}
+            {% if f.input_type == "select" %}
+            <select x-model="forms['{{ page.entity }}']['{{ f.name }}']" required class="border rounded-lg px-3 py-2 bg-white text-sm">
+              <option value="" disabled>{{ f.label }}</option>
+              {% for opt in f.options %}<option value="{{ opt }}">{{ opt }}</option>{% endfor %}
+            </select>
+            {% else %}
+            <input type="{{ f.input_type }}" step="any" placeholder="{{ f.label }}"
+                   x-model="forms['{{ page.entity }}']['{{ f.name }}']" required
+                   class="border rounded-lg px-3 py-2 flex-1 min-w-[140px] text-sm" />
+            {% endif %}
+          {% endfor %}
+          <button type="submit" :disabled="!loaded" class="bg-{{ accent_color }}-600 text-white px-5 py-2 rounded-lg text-sm font-medium hover:opacity-90">
+            + Create Item
+          </button>
+        </form>
+
+        {% if page.view == "kanban" %}
+          {{ ui.render_kanban(page, accent_color) }}
+        {% elif page.view == "table" %}
+          {{ ui.render_table(page, accent_color) }}
+        {% else %}
+          {{ ui.render_gallery(page, accent_color) }}
+        {% endif %}
+      {% endif %}
+    </section>
+    {% endfor %}
+  </main>
+
+  <script>
+    const INITIAL_DATA = {{ frontend_data | tojson }};
+    const STORAGE_KEY = 'm_stash_token';
+
+    class MStashClient {
+      constructor(config = {}) {
+        this.apiUrl = (config.apiUrl || '').replace(/\/$/, '');
+        this.appKey = config.appKey || '';
+        this.token = config.token || window.localStorage?.getItem(STORAGE_KEY) || null;
+        this.user = null;
+        this.namespace = null;
+      }
+
+      setToken(token) {
+        this.token = token;
+        try {
+          if (token) {
+            window.localStorage?.setItem(STORAGE_KEY, token);
+          } else {
+            window.localStorage?.removeItem(STORAGE_KEY);
+          }
+        } catch (_) {}
+      }
+
+      async request(path, options = {}) {
+        const headers = {
+          'Content-Type': 'application/json',
+          'X-M-Stash-App': this.appKey,
+          ...(options.headers || {}),
+        };
+        if (this.token) {
+          headers['Authorization'] = `Bearer ${this.token}`;
+        }
+        const res = await fetch(`${this.apiUrl}${path}`, {...options, headers, credentials: 'omit'});
+        const text = await res.text();
+        const data = text ? JSON.parse(text) : null;
+        if (!res.ok) {
+          throw new Error(data?.message || data?.error || `HTTP ${res.status}`);
+        }
+        return data;
+      }
+
+      async signup({ email, password, username }) {
+        const data = await this.request('/v1/auth/signup', {
+          method: 'POST',
+          body: JSON.stringify({ email, password, username }),
+        });
+        if (data?.token) this.setToken(data.token);
+        if (data?.user) this.user = data.user;
+        if (data?.namespace) this.namespace = data.namespace;
+        return data;
+      }
+
+      async login({ email, password }) {
+        const data = await this.request('/v1/auth/login', {
+          method: 'POST',
+          body: JSON.stringify({ email, password }),
+        });
+        if (data?.token) this.setToken(data.token);
+        if (data?.user) this.user = data.user;
+        if (data?.namespace) this.namespace = data.namespace;
+        return data;
+      }
+
+      logout() {
+        this.setToken(null);
+        this.user = null;
+        this.namespace = null;
+      }
+    }
+
+    window.MStashClient = MStashClient;
+    const mStash = new MStashClient({
+      apiUrl: {{ mstash_api_url | tojson }},
+      appKey: {{ mstash_app_key | tojson }},
+    });
+    window.mStash = mStash;
+
+    function appState() {
+      return {
+        route: window.location.hash.replace('#', '') || {{ pages[0].route | tojson }},
+        data: {},
+        loaded: false,
+        error: "",
+        user: null,
+        authMode: 'login',
+        authBusy: false,
+        authError: "",
+        authForm: {email: "", username: "", password: ""},
+        forms: {
+          {% for p in pages if p.type == "crud" %}{{ p.entity | tojson }}: { {% for f in p.fields %}{{ f.name | tojson }}: "",{% endfor %} },{% endfor %}
+        },
+        async request(path, options = {}) {
+          options.headers = {...options.headers};
+          if (mStash.token) {
+            options.headers['Authorization'] = `Bearer ${mStash.token}`;
+          }
+          const response = await fetch(path, options);
+          if (response.status === 401) {
+            mStash.logout();
+            this.user = null;
+            throw new Error("Please sign in to continue.");
+          }
+          if (!response.ok) {
+            const body = await response.text();
+            throw new Error(`Request failed (${response.status}): ${body}`);
+          }
+          return response.json();
+        },
+        itemUrl(entity, id) {
+          const params = new URLSearchParams({collection: entity});
+          if (id !== undefined) params.set("id", id);
+          return `/api/items?${params}`;
+        },
+        async init() {
+          if (mStash.token) {
+            await this.loadData();
+            if (this.loaded) this.user = mStash.user || {};
+          }
+        },
+        async submitAuth() {
+          this.authError = "";
+          this.authBusy = true;
+          try {
+            const credentials = {email: this.authForm.email, password: this.authForm.password};
+            const data = this.authMode === 'signup'
+              ? await mStash.signup({...credentials, username: this.authForm.username})
+              : await mStash.login(credentials);
+            this.user = data?.user || {};
+            this.authForm.password = "";
+            await this.loadData();
+          } catch (error) {
+            this.authError = error.message;
+          } finally {
+            this.authBusy = false;
+          }
+        },
+        logout() {
+          mStash.logout();
+          this.user = null;
+          this.data = {};
+          this.loaded = false;
+          this.error = "";
+        },
+        async loadData() {
+          try {
+            const entries = await Promise.all(Object.keys(INITIAL_DATA).map(async entity => {
+              const rows = await this.request(this.itemUrl(entity));
+              for (const row of rows) {
+                if (!row._asset_uri) {
+                  const sample = INITIAL_DATA[entity].find(candidate =>
+                    Object.keys(candidate).filter(key => key !== "_asset_uri")
+                      .every(key => JSON.stringify(candidate[key]) === JSON.stringify(row[key])));
+                  if (sample?._asset_uri) row._asset_uri = sample._asset_uri;
+                }
+              }
+              return [entity, rows];
+            }));
+            this.data = Object.fromEntries(entries);
+            this.loaded = true;
+            this.error = "";
+          } catch (error) {
+            if (this.user || mStash.token) {
+              this.error = `Unable to load data: ${error.message}`;
+            }
+          }
+        },
+        async resetData() {
+          try {
+            await this.request("/api/reset", {method: "POST"});
+            await this.loadData();
+          } catch (error) {
+            this.error = `Unable to reset data: ${error.message}`;
+          }
+        },
+        fallbackArt(label) {
+          const text = encodeURIComponent((label || 'NEW').slice(0, 14).toUpperCase());
+          const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180"><rect width="320" height="180" fill="#1e293b"/><text x="160" y="96" font-family="sans-serif" font-size="20" font-weight="bold" fill="#94a3b8" text-anchor="middle">${text}</text></svg>`;
+          return 'data:image/svg+xml;utf8,' + svg;
+        },
+        uploadPhoto(event, entity, idx) {
+          const file = event.target.files[0];
+          if (!file) return;
+          const item = this.data[entity][idx];
+          const reader = new FileReader();
+          reader.onload = (e) => {
+            this.updateItem(entity, {...item, _asset_uri: e.target.result}, "_asset_uri");
+          };
+          reader.onerror = () => { this.error = "Unable to read the selected photo."; };
+          reader.readAsDataURL(file);
+        },
+        async updateItem(entity, item, field) {
+          try {
+            const updated = await this.request(this.itemUrl(entity, item._id), {
+              method: "PATCH", headers: {"Content-Type": "application/json"},
+              body: JSON.stringify({[field]: item[field]})
+            });
+            const index = this.data[entity].findIndex(row => row._id === item._id);
+            if (index !== -1) this.data[entity][index] = {...this.data[entity][index], ...updated};
+            this.error = "";
+          } catch (error) {
+            const message = `Unable to update item: ${error.message}`;
+            await this.loadData();
+            this.error = message;
+          }
+        },
+        async addItem(entity) {
+          const newItem = { ...this.forms[entity] };
+          const firstVal = Object.values(newItem)[0] || 'Item';
+          newItem._asset_uri = this.fallbackArt(String(firstVal));
+          try {
+            const created = await this.request(this.itemUrl(entity), {
+              method: "POST", headers: {"Content-Type": "application/json"},
+              body: JSON.stringify(newItem)
+            });
+            this.data[entity].push(created);
+            Object.keys(this.forms[entity]).forEach(k => this.forms[entity][k] = "");
+            this.error = "";
+          } catch (error) {
+            this.error = `Unable to create item: ${error.message}`;
+          }
+        },
+        async removeItem(entity, idx) {
+          const item = this.data[entity][idx];
+          try {
+            await this.request(this.itemUrl(entity, item._id), {method: "DELETE"});
+            this.data[entity] = this.data[entity].filter(row => row._id !== item._id);
+            this.error = "";
+          } catch (error) {
+            this.error = `Unable to delete item: ${error.message}`;
+          }
+        }
+      };
+    }
+  </script>
+</body>
+</html>

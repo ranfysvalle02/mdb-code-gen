@@ -1,0 +1,7 @@
+# Generated app output (dist/.env holds the local database password)
+dist/
+spec.json
+
+__pycache__/
+*.pyc
+.DS_Store

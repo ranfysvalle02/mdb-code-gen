@@ -1,0 +1,24 @@
+// Generated from spec.json. Runs when the Atlas Local data volume is initialized.
+// Sample rows are copied per user by the backend on first sign-in.
+const seedDb = db.getSiblingDB({{ db_name | tojson }});
+{% for collection in collections %}
+seedDb.createCollection({{ collection.name | tojson }});
+seedDb.getCollection({{ collection.name | tojson }}).createIndex({ _owner: 1 });
+{% if collection.search_fields %}
+seedDb.getCollection({{ collection.name | tojson }}).createSearchIndex(
+  {{ (collection.name ~ "_search") | tojson }},
+  "search",
+  {
+    mappings: {
+      dynamic: false,
+      fields: {
+        {% for field in collection.search_fields %}
+        {{ field | tojson }}: { type: "string" }{{ "," if not loop.last else "" }}
+        {% endfor %}
+      }
+    }
+  }
+);
+{% endif %}
+{% endfor %}
+print("Seeded " + {{ db_name | tojson }} + " collections and search indexes");

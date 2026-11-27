@@ -2,10 +2,13 @@ import base64
 import hashlib
 import html as html_lib
 import json
+import os
+import re
+import secrets
 from pathlib import Path
 from typing import Literal, Optional, Union
 import ollama
-from jinja2 import DictLoader, Environment
+from jinja2 import Environment, FileSystemLoader, StrictUndefined, select_autoescape
 from pydantic import BaseModel, Field, model_validator
 
 # ==============================================================================
@@ -13,6 +16,12 @@ from pydantic import BaseModel, Field, model_validator
 # ==============================================================================
 MotifType = Literal["food", "people", "tech", "retail", "abstract"]
 AccentColor = Literal["indigo", "emerald", "rose", "amber", "sky"]
+
+# m-stash deployment powering auth for every generated app. The publishable
+# key is safe in frontend code; never put a secret key here.
+MSTASH_API_URL = os.environ.get("MSTASH_API_URL", "https://m-stash.com")
+MSTASH_APP_KEY = os.environ.get("MSTASH_APP_KEY", "pk_6rbqagLrrUno3ralWhQzLtGKlJ9DdRMb")
+ATLAS_LOCAL_IMAGE = "mongodb/mongodb-atlas-local:8.3"
 
 
 class BrandSpec(BaseModel):
@@ -297,279 +306,40 @@ def enrich_spec_with_assets(spec: AppSpec) -> dict:
 
 
 # ==============================================================================
-# 3. MODULAR JINJA TEMPLATES (Gallery Cards, Kanban, Table, Branded Header)
+# 3. TEMPLATE RENDERING (templates/app mirrors the generated dist/ layout)
 # ==============================================================================
-TEMPLATES = {
-    "components.j2": """
-{% macro render_dashboard(page, all_pages, accent, brand) %}
-<div class="bg-gradient-to-r from-{{ accent }}-600 to-{{ accent }}-800 text-white rounded-2xl p-6 mb-6 shadow-md flex items-center justify-between">
-  <div>
-    <span class="text-xs uppercase tracking-widest bg-white/20 px-2.5 py-1 rounded-full">{{ brand.badge_text }}</span>
-    <h3 class="text-2xl font-bold mt-2">{{ brand.tagline }}</h3>
-    <p class="text-white/80 text-sm mt-1">Live operational overview &amp; synthetic catalog</p>
-  </div>
-</div>
-<div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-8">
-  {% for p in all_pages if p.type == "crud" %}
-  <div class="bg-white p-5 rounded-xl shadow-sm border border-slate-100 cursor-pointer hover:border-{{ accent }}-300 transition"
-       @click="route = '{{ p.route }}'">
-    <div class="text-sm text-slate-500">Total {{ p.title }}</div>
-    <div class="text-3xl font-bold text-{{ accent }}-600 mt-1" x-text="(data['{{ p.entity }}'] || []).length"></div>
-    <div class="text-xs text-{{ accent }}-600 mt-2 font-medium">View {{ p.title }} &rarr;</div>
-  </div>
-  {% endfor %}
-</div>
-{% endmacro %}
+TEMPLATE_DIR = Path(__file__).resolve().parent / "templates"
+APP_TEMPLATE_PREFIX = "app/"
+TEMPLATE_SUFFIX = ".j2"
 
-{% macro render_gallery(page, accent) %}
-<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-  <template x-for="(item, idx) in (data['{{ page.entity }}'] || [])" :key="idx">
-    <div class="bg-white rounded-2xl shadow-sm border border-slate-100 overflow-hidden flex flex-col hover:shadow-md transition">
-      <img :src="item._asset_uri || fallbackArt(item['{{ page.fields[0].name if page.fields else 'name' }}'])"
-           class="w-full h-40 object-cover bg-slate-100" alt="Item asset" />
-      <div class="p-4 flex-1 flex flex-col justify-between">
-        <div>
-          {% for f in page.fields %}
-            {% if loop.first %}
-            <h3 class="font-bold text-lg text-slate-800" x-text="item['{{ f.name }}']"></h3>
-            {% elif f.input_type == "select" %}
-            <span class="inline-block mt-2 px-2.5 py-0.5 text-xs font-medium rounded-full bg-{{ accent }}-100 text-{{ accent }}-800"
-                  x-text="item['{{ f.name }}']"></span>
-            {% else %}
-            <p class="text-sm text-slate-500 mt-1">
-              <span class="font-medium text-slate-600">{{ f.label }}:</span>
-              <span x-text="item['{{ f.name }}']"></span>
-            </p>
-            {% endif %}
-          {% endfor %}
-        </div>
-        <div class="mt-4 pt-3 border-t flex justify-between items-center">
-          <label class="text-xs text-{{ accent }}-600 hover:underline cursor-pointer font-medium">
-            Upload Photo
-            <input type="file" accept="image/*" class="hidden" @change="uploadPhoto($event, '{{ page.entity }}', idx)" />
-          </label>
-          <button @click="removeItem('{{ page.entity }}', idx)" class="text-red-500 text-xs hover:underline">Remove</button>
-        </div>
-      </div>
-    </div>
-  </template>
-</div>
-{% endmacro %}
 
-{% macro render_table(page, accent) %}
-<div class="bg-white rounded-xl shadow-sm border border-slate-100 overflow-hidden">
-  <table class="w-full text-left border-collapse">
-    <thead class="bg-slate-100 border-b text-sm text-slate-600">
-      <tr>
-        <th class="p-3.5 w-16">Asset</th>
-        {% for f in page.fields %}<th class="p-3.5 font-semibold">{{ f.label }}</th>{% endfor %}
-        <th class="p-3.5 text-right">Actions</th>
-      </tr>
-    </thead>
-    <tbody>
-      <template x-for="(item, idx) in (data['{{ page.entity }}'] || [])" :key="idx">
-        <tr class="border-b hover:bg-slate-50">
-          <td class="p-2.5">
-            <img :src="item._asset_uri || fallbackArt(item['{{ page.fields[0].name if page.fields else 'name' }}'])"
-                 class="w-12 h-8 rounded object-cover" alt="Thumbnail" />
-          </td>
-          {% for f in page.fields %}
-          <td class="p-3.5">
-            {% if f.input_type == "select" %}
-            <span class="px-2.5 py-0.5 text-xs font-medium rounded-full bg-{{ accent }}-100 text-{{ accent }}-800"
-                  x-text="item['{{ f.name }}']"></span>
-            {% else %}
-            <span x-text="item['{{ f.name }}']"></span>
-            {% endif %}
-          </td>
-          {% endfor %}
-          <td class="p-3.5 text-right">
-            <button @click="removeItem('{{ page.entity }}', idx)" class="text-red-500 text-sm hover:underline">Delete</button>
-          </td>
-        </tr>
-      </template>
-    </tbody>
-  </table>
-</div>
-{% endmacro %}
+def build_template_env(template_dir: Path = TEMPLATE_DIR) -> Environment:
+    return Environment(
+        loader=FileSystemLoader(template_dir),
+        # A misspelled variable fails the build instead of rendering as "".
+        undefined=StrictUndefined,
+        keep_trailing_newline=True,
+        # Only HTML output is escaped; YAML, Python, and JS templates render verbatim.
+        autoescape=select_autoescape(enabled_extensions=("html.j2",), default=False),
+    )
 
-{% macro render_kanban(page, accent) %}
-{% set status_field = (page.fields | selectattr("input_type", "equalto", "select") | first) %}
-{% if not status_field %}
-  {{ render_table(page, accent) }}
-{% else %}
-<div class="grid grid-cols-1 md:grid-cols-{{ status_field.options | length }} gap-4">
-  {% for col in status_field.options %}
-  <div class="bg-slate-100 p-4 rounded-xl min-h-[300px]">
-    <h3 class="font-bold text-xs uppercase tracking-wider text-slate-500 mb-3">{{ col }}</h3>
-    <div class="space-y-3">
-      <template x-for="(item, idx) in (data['{{ page.entity }}'] || [])" :key="idx">
-        <div x-show="item['{{ status_field.name }}'] === '{{ col }}'" class="bg-white rounded-xl shadow-sm border overflow-hidden">
-          <img :src="item._asset_uri || fallbackArt(item['{{ page.fields[0].name if page.fields else 'name' }}'])"
-               class="w-full h-24 object-cover" alt="Card art" />
-          <div class="p-3">
-            {% for f in page.fields if f.name != status_field.name %}
-            <div class="{{ 'font-semibold text-slate-800' if loop.first else 'text-xs text-slate-500 mt-1' }}"
-                 x-text="item['{{ f.name }}']"></div>
-            {% endfor %}
-            <div class="mt-2 pt-2 border-t flex justify-between items-center text-xs">
-              <select x-model="item['{{ status_field.name }}']" @change="save()" class="border rounded px-1.5 py-0.5 bg-slate-50">
-                {% for opt in status_field.options %}<option value="{{ opt }}">{{ opt }}</option>{% endfor %}
-              </select>
-              <button @click="removeItem('{{ page.entity }}', idx)" class="text-red-500 hover:underline">Delete</button>
-            </div>
-          </div>
-        </div>
-      </template>
-    </div>
-  </div>
-  {% endfor %}
-</div>
-{% endif %}
-{% endmacro %}
-""",
-    "base.html": """{% import "components.j2" as ui %}
-<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>{{ app_name }} &mdash; {{ brand.tagline }}</title>
-  <link rel="icon" type="image/svg+xml" href="{{ favicon_uri }}" />
-  <script src="https://cdn.tailwindcss.com"></script>
-  <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"></script>
-</head>
-<body class="bg-slate-50 text-slate-800 min-h-screen" x-data="appState()" x-init="init()">
 
-  <nav class="bg-white border-b border-slate-200 px-6 py-3.5 flex items-center justify-between sticky top-0 z-10">
-    <div class="flex items-center gap-3.5">
-      <div class="shrink-0">{{ logo_svg | safe }}</div>
-      <div>
-        <h1 class="text-lg font-bold leading-tight text-slate-900">{{ app_name }}</h1>
-        <p class="text-xs text-slate-400">{{ brand.tagline }}</p>
-      </div>
-      <div class="flex gap-1.5 ml-6">
-        {% for page in pages %}
-        <a href="#{{ page.route }}" @click="route = '{{ page.route }}'"
-           :class="route === '{{ page.route }}' ? 'bg-{{ accent_color }}-600 text-white px-3.5 py-1.5 rounded-lg text-sm font-medium' : 'text-slate-600 hover:bg-slate-100 px-3.5 py-1.5 rounded-lg text-sm'">
-          {{ page.title }}
-        </a>
-        {% endfor %}
-      </div>
-    </div>
-    <button @click="resetData()" class="text-xs text-slate-500 hover:text-slate-800 border px-3 py-1.5 rounded-lg">
-      Reset Demo
-    </button>
-  </nav>
+def render_app(context: dict, template_dir: Path = TEMPLATE_DIR) -> dict[str, str]:
+    """Renders every template under templates/app/ to its dist-relative path.
 
-  <main class="max-w-6xl mx-auto p-6">
-    {% for page in pages %}
-    <section x-show="route === '{{ page.route }}'" x-cloak>
-      <div class="flex items-center justify-between mb-6">
-        <h2 class="text-2xl font-bold">{{ page.title }}</h2>
-        <span class="text-xs uppercase tracking-wider text-slate-400 bg-slate-200/70 px-2.5 py-1 rounded">
-          {{ page.view if page.type == "crud" else "overview" }} view
-        </span>
-      </div>
-
-      {% if page.type == "dashboard" %}
-        {{ ui.render_dashboard(page, pages, accent_color, brand) }}
-      {% elif page.type == "crud" %}
-        <form @submit.prevent="addItem('{{ page.entity }}')" class="bg-white p-4 rounded-xl shadow-sm border border-slate-100 mb-6 flex flex-wrap gap-3">
-          {% for f in page.fields %}
-            {% if f.input_type == "select" %}
-            <select x-model="forms['{{ page.entity }}']['{{ f.name }}']" required class="border rounded-lg px-3 py-2 bg-white text-sm">
-              <option value="" disabled>{{ f.label }}</option>
-              {% for opt in f.options %}<option value="{{ opt }}">{{ opt }}</option>{% endfor %}
-            </select>
-            {% else %}
-            <input type="{{ f.input_type }}" step="any" placeholder="{{ f.label }}"
-                   x-model="forms['{{ page.entity }}']['{{ f.name }}']" required
-                   class="border rounded-lg px-3 py-2 flex-1 min-w-[140px] text-sm" />
-            {% endif %}
-          {% endfor %}
-          <button type="submit" class="bg-{{ accent_color }}-600 text-white px-5 py-2 rounded-lg text-sm font-medium hover:opacity-90">
-            + Create Item
-          </button>
-        </form>
-
-        {% if page.view == "kanban" %}
-          {{ ui.render_kanban(page, accent_color) }}
-        {% elif page.view == "table" %}
-          {{ ui.render_table(page, accent_color) }}
-        {% else %}
-          {{ ui.render_gallery(page, accent_color) }}
-        {% endif %}
-      {% endif %}
-    </section>
-    {% endfor %}
-  </main>
-
-  <script>
-    const STORAGE_KEY = '{{ app_name | lower | replace(" ", "_") }}_assets_v2';
-    const INITIAL_DATA = {
-      {% for p in pages if p.type == "crud" %}"{{ p.entity }}": {{ p.sample_data | tojson }},{% endfor %}
-    };
-
-    function appState() {
-      return {
-        route: window.location.hash.replace('#', '') || '{{ pages[0].route }}',
-        data: {},
-        forms: {
-          {% for p in pages if p.type == "crud" %}"{{ p.entity }}": { {% for f in p.fields %}"{{ f.name }}": "",{% endfor %} },{% endfor %}
-        },
-        init() {
-          const saved = localStorage.getItem(STORAGE_KEY);
-          const parsed = saved ? JSON.parse(saved) : {};
-          // Merge INITIAL_DATA keys so newly patched pages never fail with undefined
-          this.data = { ...structuredClone(INITIAL_DATA), ...parsed };
-          for (const key of Object.keys(INITIAL_DATA)) {
-            if (!Array.isArray(this.data[key]) || this.data[key].length === 0) {
-              this.data[key] = structuredClone(INITIAL_DATA[key]);
-            }
-          }
-        },
-        save() {
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(this.data));
-        },
-        resetData() {
-          localStorage.removeItem(STORAGE_KEY);
-          this.data = structuredClone(INITIAL_DATA);
-        },
-        fallbackArt(label) {
-          const text = encodeURIComponent((label || 'NEW').slice(0, 14).toUpperCase());
-          const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180"><rect width="320" height="180" fill="#1e293b"/><text x="160" y="96" font-family="sans-serif" font-size="20" font-weight="bold" fill="#94a3b8" text-anchor="middle">${text}</text></svg>`;
-          return 'data:image/svg+xml;utf8,' + svg;
-        },
-        uploadPhoto(event, entity, idx) {
-          const file = event.target.files[0];
-          if (!file) return;
-          const reader = new FileReader();
-          reader.onload = (e) => {
-            this.data[entity][idx]._asset_uri = e.target.result;
-            this.save();
-          };
-          reader.readAsDataURL(file);
-        },
-        addItem(entity) {
-          const newItem = { ...this.forms[entity] };
-          const firstVal = Object.values(newItem)[0] || 'Item';
-          newItem._asset_uri = this.fallbackArt(String(firstVal));
-          this.data[entity].push(newItem);
-          Object.keys(this.forms[entity]).forEach(k => this.forms[entity][k] = "");
-          this.save();
-        },
-        removeItem(entity, idx) {
-          this.data[entity].splice(idx, 1);
-          this.save();
-        }
-      };
-    }
-  </script>
-</body>
-</html>
-"""
-}
+    templates/app/mongo-init/seed.js.j2 becomes mongo-init/seed.js, so adding an
+    output file only requires adding a template. Shared macros live outside app/.
+    """
+    env = build_template_env(template_dir)
+    files = {}
+    for name in env.list_templates(filter_func=lambda n: n.startswith(APP_TEMPLATE_PREFIX)):
+        if not name.endswith(TEMPLATE_SUFFIX):
+            raise ValueError(f"App template {name!r} must end with {TEMPLATE_SUFFIX!r}")
+        output = name[len(APP_TEMPLATE_PREFIX):-len(TEMPLATE_SUFFIX)]
+        files[output] = env.get_template(name).render(**context)
+    if not files:
+        raise FileNotFoundError(f"No app templates found in {template_dir / APP_TEMPLATE_PREFIX}")
+    return files
 
 
 # ==============================================================================
@@ -627,14 +397,64 @@ def apply_patches(spec: AppSpec, plan: PatchPlan) -> AppSpec:
     return AppSpec.model_validate(spec.model_dump())
 
 
-def compile_app(spec: AppSpec, out_html: str = "index.html", out_spec: str = "spec.json"):
+def build_render_context(spec: AppSpec) -> dict:
+    """Derives everything the templates need from a spec, without touching disk."""
+    db_name = re.sub(r"[^a-z0-9_]+", "_", spec.app_name.strip().lower()).strip("_")[:63] or "app"
+    collections = {}
+    for page in spec.pages:
+        if page.type != "crud":
+            continue
+        if not page.entity:
+            raise ValueError(f"CRUD page {page.route!r} has no collection name")
+        collection = collections.setdefault(
+            page.entity, {"name": page.entity, "sample_data": [], "search_fields": [], "fields": []}
+        )
+        collection["sample_data"].extend(page.sample_data)
+        for field in page.fields:
+            if field.name not in collection["fields"]:
+                collection["fields"].append(field.name)
+            if field.input_type in ("text", "select") and field.name not in collection["search_fields"]:
+                collection["search_fields"].append(field.name)
+
+    context = enrich_spec_with_assets(spec)
+    frontend_data = {name: [] for name in collections}
+    for page in context["pages"]:
+        if page["type"] == "crud":
+            frontend_data[page["entity"]].extend(page["sample_data"])
+    context.update(
+        db_name=db_name,
+        collections=list(collections.values()),
+        frontend_data=frontend_data,
+        mstash_api_url=MSTASH_API_URL,
+        mstash_app_key=MSTASH_APP_KEY,
+        atlas_image=ATLAS_LOCAL_IMAGE,
+    )
+    return context
+
+
+def write_app(files: dict[str, str], dist: Path) -> None:
+    for relative_path, content in files.items():
+        target = dist / relative_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+
+
+def compile_app(spec: AppSpec, out_dir: str = "dist", out_spec: str = "spec.json"):
     Path(out_spec).write_text(spec.model_dump_json(indent=2), encoding="utf-8")
-    render_context = enrich_spec_with_assets(spec)
-    env = Environment(loader=DictLoader(TEMPLATES))
-    html = env.get_template("base.html").render(**render_context)
-    Path(out_html).write_text(html, encoding="utf-8")
+    context = build_render_context(spec)
+    files = render_app(context)
+    files["app-config.json"] = json.dumps(
+        {"db_name": context["db_name"], "collections": context["collections"]}, indent=2
+    )
+    dist = Path(out_dir)
+    write_app(files, dist)
+    # Generated once: rotating it would lock the app out of an initialized volume.
+    env_file = dist / ".env"
+    if not env_file.exists():
+        env_file.write_text(f"MONGODB_ROOT_PASSWORD={secrets.token_urlsafe(24)}\n", encoding="utf-8")
+        env_file.chmod(0o600)
     crud_count = sum(1 for p in spec.pages if p.type == "crud")
-    print(f"Compiled '{spec.app_name}' [motif={spec.brand.motif}, crud_pages={crud_count}] -> {out_html}")
+    print(f"Compiled '{spec.app_name}' [motif={spec.brand.motif}, crud_pages={crud_count}] -> {dist}/")
 
 
 # ==============================================================================
@@ -658,11 +478,11 @@ def main(model: str = "llama3.2"):
         try:
             spec = AppSpec.model_validate_json(spec_path.read_text(encoding="utf-8"))
             print(f"Loaded '{spec.app_name}' from spec.json")
-            compile_app(spec)
         except Exception as e:
             print(f"Existing spec.json was incompatible ({e}). Starting fresh...")
             spec_path.unlink(missing_ok=True)
             return main(model=model)
+        compile_app(spec)
     else:
         prompt = input("Describe the app to build (or press Enter for Pizza Palace demo): ").strip()
         if not prompt:
