@@ -10,9 +10,9 @@
 <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-8">
   {% for p in all_pages if p.type == "crud" %}
   <div class="bg-white p-5 rounded-xl shadow-sm border border-slate-100 cursor-pointer hover:border-{{ accent }}-300 transition"
-       @click="route = '{{ p.route }}'">
+       @click="route = {{ p.route | tojson | forceescape }}">
     <div class="text-sm text-slate-500">Total {{ p.title }}</div>
-    <div class="text-3xl font-bold text-{{ accent }}-600 mt-1" x-text="(data['{{ p.entity }}'] || []).length"></div>
+    <div class="text-3xl font-bold text-{{ accent }}-600 mt-1" x-text="(data[{{ p.entity | tojson | forceescape }}] || []).length"></div>
     <div class="text-xs text-{{ accent }}-600 mt-2 font-medium">View {{ p.title }} &rarr;</div>
   </div>
   {% endfor %}
@@ -21,22 +21,22 @@
 
 {% macro render_gallery(page, accent) %}
 <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-  <template x-for="(item, idx) in (data['{{ page.entity }}'] || [])" :key="idx">
+  <template x-for="(item, idx) in (data[{{ page.entity | tojson | forceescape }}] || [])" :key="idx">
     <div class="bg-white rounded-2xl shadow-sm border border-slate-100 overflow-hidden flex flex-col hover:shadow-md transition">
-      <img :src="item._asset_uri || fallbackArt(item['{{ page.fields[0].name if page.fields else 'name' }}'])"
+      <img :src="item._asset_uri || fallbackArt(item[{{ (page.fields[0].name if page.fields else 'name') | tojson | forceescape }}])"
            class="w-full h-40 object-cover bg-slate-100" alt="Item asset" />
       <div class="p-4 flex-1 flex flex-col justify-between">
         <div>
           {% for f in page.fields %}
             {% if loop.first %}
-            <h3 class="font-bold text-lg text-slate-800" x-text="item['{{ f.name }}']"></h3>
+            <h3 class="font-bold text-lg text-slate-800" x-text="item[{{ f.name | tojson | forceescape }}]"></h3>
             {% elif f.input_type == "select" %}
             <span class="inline-block mt-2 px-2.5 py-0.5 text-xs font-medium rounded-full bg-{{ accent }}-100 text-{{ accent }}-800"
-                  x-text="item['{{ f.name }}']"></span>
+                  x-text="item[{{ f.name | tojson | forceescape }}]"></span>
             {% else %}
             <p class="text-sm text-slate-500 mt-1">
               <span class="font-medium text-slate-600">{{ f.label }}:</span>
-              <span x-text="item['{{ f.name }}']"></span>
+              <span x-text="item[{{ f.name | tojson | forceescape }}]"></span>
             </p>
             {% endif %}
           {% endfor %}
@@ -44,9 +44,9 @@
         <div class="mt-4 pt-3 border-t flex justify-between items-center">
           <label class="text-xs text-{{ accent }}-600 hover:underline cursor-pointer font-medium">
             Upload Photo
-            <input type="file" accept="image/*" class="hidden" @change="uploadPhoto($event, '{{ page.entity }}', idx)" />
+            <input type="file" accept="image/*" class="hidden" @change="uploadPhoto($event, {{ page.entity | tojson | forceescape }}, idx)" />
           </label>
-          <button @click="removeItem('{{ page.entity }}', idx)" class="text-red-500 text-xs hover:underline">Remove</button>
+          <button @click="removeItem({{ page.entity | tojson | forceescape }}, idx)" class="text-red-500 text-xs hover:underline">Remove</button>
         </div>
       </div>
     </div>
@@ -65,24 +65,24 @@
       </tr>
     </thead>
     <tbody>
-      <template x-for="(item, idx) in (data['{{ page.entity }}'] || [])" :key="idx">
+      <template x-for="(item, idx) in (data[{{ page.entity | tojson | forceescape }}] || [])" :key="idx">
         <tr class="border-b hover:bg-slate-50">
           <td class="p-2.5">
-            <img :src="item._asset_uri || fallbackArt(item['{{ page.fields[0].name if page.fields else 'name' }}'])"
+            <img :src="item._asset_uri || fallbackArt(item[{{ (page.fields[0].name if page.fields else 'name') | tojson | forceescape }}])"
                  class="w-12 h-8 rounded object-cover" alt="Thumbnail" />
           </td>
           {% for f in page.fields %}
           <td class="p-3.5">
             {% if f.input_type == "select" %}
             <span class="px-2.5 py-0.5 text-xs font-medium rounded-full bg-{{ accent }}-100 text-{{ accent }}-800"
-                  x-text="item['{{ f.name }}']"></span>
+                  x-text="item[{{ f.name | tojson | forceescape }}]"></span>
             {% else %}
-            <span x-text="item['{{ f.name }}']"></span>
+            <span x-text="item[{{ f.name | tojson | forceescape }}]"></span>
             {% endif %}
           </td>
           {% endfor %}
           <td class="p-3.5 text-right">
-            <button @click="removeItem('{{ page.entity }}', idx)" class="text-red-500 text-sm hover:underline">Delete</button>
+            <button @click="removeItem({{ page.entity | tojson | forceescape }}, idx)" class="text-red-500 text-sm hover:underline">Delete</button>
           </td>
         </tr>
       </template>
@@ -101,20 +101,20 @@
   <div class="bg-slate-100 p-4 rounded-xl min-h-[300px]">
     <h3 class="font-bold text-xs uppercase tracking-wider text-slate-500 mb-3">{{ col }}</h3>
     <div class="space-y-3">
-      <template x-for="(item, idx) in (data['{{ page.entity }}'] || [])" :key="idx">
-        <div x-show="item['{{ status_field.name }}'] === '{{ col }}'" class="bg-white rounded-xl shadow-sm border overflow-hidden">
-          <img :src="item._asset_uri || fallbackArt(item['{{ page.fields[0].name if page.fields else 'name' }}'])"
+      <template x-for="(item, idx) in (data[{{ page.entity | tojson | forceescape }}] || [])" :key="idx">
+        <div x-show="item[{{ status_field.name | tojson | forceescape }}] === {{ col | tojson | forceescape }}" class="bg-white rounded-xl shadow-sm border overflow-hidden">
+          <img :src="item._asset_uri || fallbackArt(item[{{ (page.fields[0].name if page.fields else 'name') | tojson | forceescape }}])"
                class="w-full h-24 object-cover" alt="Card art" />
           <div class="p-3">
             {% for f in page.fields if f.name != status_field.name %}
             <div class="{{ 'font-semibold text-slate-800' if loop.first else 'text-xs text-slate-500 mt-1' }}"
-                 x-text="item['{{ f.name }}']"></div>
+                 x-text="item[{{ f.name | tojson | forceescape }}]"></div>
             {% endfor %}
             <div class="mt-2 pt-2 border-t flex justify-between items-center text-xs">
-              <select x-model="item['{{ status_field.name }}']" @change="updateItem('{{ page.entity }}', item, '{{ status_field.name }}')" class="border rounded px-1.5 py-0.5 bg-slate-50">
+              <select x-model="item[{{ status_field.name | tojson | forceescape }}]" @change="updateItem({{ page.entity | tojson | forceescape }}, item, {{ status_field.name | tojson | forceescape }})" class="border rounded px-1.5 py-0.5 bg-slate-50">
                 {% for opt in status_field.options %}<option value="{{ opt }}">{{ opt }}</option>{% endfor %}
               </select>
-              <button @click="removeItem('{{ page.entity }}', idx)" class="text-red-500 hover:underline">Delete</button>
+              <button @click="removeItem({{ page.entity | tojson | forceescape }}, idx)" class="text-red-500 hover:underline">Delete</button>
             </div>
           </div>
         </div>

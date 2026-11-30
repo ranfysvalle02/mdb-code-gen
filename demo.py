@@ -22,6 +22,20 @@ AccentColor = Literal["indigo", "emerald", "rose", "amber", "sky"]
 MSTASH_API_URL = os.environ.get("MSTASH_API_URL", "https://m-stash.com")
 MSTASH_APP_KEY = os.environ.get("MSTASH_APP_KEY", "pk_6rbqagLrrUno3ralWhQzLtGKlJ9DdRMb")
 ATLAS_LOCAL_IMAGE = "mongodb/mongodb-atlas-local:8.3"
+IDENTIFIER_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*\Z")
+
+
+def validate_identifier(value: str, kind: str) -> None:
+    # Identifiers are interpolated into Alpine expressions, URLs, and collection names.
+    if not IDENTIFIER_PATTERN.fullmatch(value):
+        raise ValueError(
+            f"{kind} {value!r} must contain only ASCII letters, digits, underscores, "
+            "and hyphens, and start with a letter or digit"
+        )
+
+
+def slugify(value: str) -> str:
+    return re.sub(r"[^a-z0-9_-]+", "_", value.strip().lower()).strip("_-")
 
 
 class BrandSpec(BaseModel):
@@ -39,6 +53,7 @@ class FieldSpec(BaseModel):
     @model_validator(mode="after")
     def clean_field(self) -> "FieldSpec":
         self.name = self.name.strip().lower().replace(" ", "_") or "item"
+        validate_identifier(self.name, "Field name")
         if not self.label:
             self.label = self.name.replace("_", " ").title()
         if self.input_type == "select" and not self.options:
@@ -59,7 +74,8 @@ class PageSpec(BaseModel):
     def normalize_page(self) -> "PageSpec":
         # 1. Normalize route slug ("/ menu" -> "menu", "/" -> "home")
         cleaned_route = self.route.strip().lstrip("/").replace(" ", "_").lower()
-        self.route = cleaned_route or self.title.strip().lower().replace(" ", "_") or "home"
+        self.route = cleaned_route or slugify(self.title) or "home"
+        validate_identifier(self.route, "Route")
 
         # 2. Auto-upgrade misclassified data pages to 'crud'
         if self.fields or self.sample_data:
@@ -68,6 +84,7 @@ class PageSpec(BaseModel):
         if self.type == "crud":
             if not self.entity:
                 self.entity = self.route
+            validate_identifier(self.entity, "Entity")
 
             # 3. Synthesize FieldSpecs if LLM populated sample_data but omitted fields
             if not self.fields and self.sample_data:
@@ -311,6 +328,7 @@ def enrich_spec_with_assets(spec: AppSpec) -> dict:
 TEMPLATE_DIR = Path(__file__).resolve().parent / "templates"
 APP_TEMPLATE_PREFIX = "app/"
 TEMPLATE_SUFFIX = ".j2"
+PREVIEW_TEMPLATE = "preview.html.j2"
 
 
 def build_template_env(template_dir: Path = TEMPLATE_DIR) -> Environment:
@@ -340,6 +358,11 @@ def render_app(context: dict, template_dir: Path = TEMPLATE_DIR) -> dict[str, st
     if not files:
         raise FileNotFoundError(f"No app templates found in {template_dir / APP_TEMPLATE_PREFIX}")
     return files
+
+
+def render_preview(context: dict, template_dir: Path = TEMPLATE_DIR) -> str:
+    """Renders the standalone, script-free preview of the spec's sample data."""
+    return build_template_env(template_dir).get_template(PREVIEW_TEMPLATE).render(**context)
 
 
 # ==============================================================================
@@ -428,6 +451,7 @@ def build_render_context(spec: AppSpec) -> dict:
         mstash_api_url=MSTASH_API_URL,
         mstash_app_key=MSTASH_APP_KEY,
         atlas_image=ATLAS_LOCAL_IMAGE,
+        accent_dark=PALETTES[spec.accent_color][3],
     )
     return context
 
@@ -440,12 +464,14 @@ def write_app(files: dict[str, str], dist: Path) -> None:
 
 
 def compile_app(spec: AppSpec, out_dir: str = "dist", out_spec: str = "spec.json"):
-    Path(out_spec).write_text(spec.model_dump_json(indent=2), encoding="utf-8")
     context = build_render_context(spec)
     files = render_app(context)
+    files["preview.html"] = render_preview(context)
     files["app-config.json"] = json.dumps(
         {"db_name": context["db_name"], "collections": context["collections"]}, indent=2
     )
+    # Persist the spec only after every output renders, so a failed compile leaves it unchanged.
+    Path(out_spec).write_text(spec.model_dump_json(indent=2), encoding="utf-8")
     dist = Path(out_dir)
     write_app(files, dist)
     # Generated once: rotating it would lock the app out of an initialized volume.
@@ -455,6 +481,7 @@ def compile_app(spec: AppSpec, out_dir: str = "dist", out_spec: str = "spec.json
         env_file.chmod(0o600)
     crud_count = sum(1 for p in spec.pages if p.type == "crud")
     print(f"Compiled '{spec.app_name}' [motif={spec.brand.motif}, crud_pages={crud_count}] -> {dist}/")
+    print(f"Read-only preview: {dist / 'preview.html'} (refresh after changes)")
 
 
 # ==============================================================================
@@ -465,7 +492,7 @@ You are an AppSpec JSON generator. Output valid JSON strictly following the sche
 Rules:
 1. For pages that manage items, menu entries, orders, tasks, or records, set type="crud", define 3-4 fields, and include 4 realistic sample_data dicts matching those exact field names.
 2. Only set type="dashboard" for the main overview/home page (at most 1 dashboard page).
-3. Use clean lowercase route slugs without slashes (e.g., "dashboard", "menu", "orders").
+3. Use identifiers (routes, entities, and field names) that start with an ASCII letter or digit and contain only ASCII letters, digits, underscores, and hyphens.
 4. Pick the best matching brand.motif from: "food", "people", "tech", "retail", "abstract".
 """
 
@@ -479,9 +506,8 @@ def main(model: str = "llama3.2"):
             spec = AppSpec.model_validate_json(spec_path.read_text(encoding="utf-8"))
             print(f"Loaded '{spec.app_name}' from spec.json")
         except Exception as e:
-            print(f"Existing spec.json was incompatible ({e}). Starting fresh...")
-            spec_path.unlink(missing_ok=True)
-            return main(model=model)
+            print(f"Existing spec.json is incompatible ({e}). Fix it or remove it to start fresh.")
+            return
         compile_app(spec)
     else:
         prompt = input("Describe the app to build (or press Enter for Pizza Palace demo): ").strip()
@@ -500,7 +526,11 @@ def main(model: str = "llama3.2"):
                 {"role": "user", "content": prompt},
             ],
         )
-        spec = AppSpec.model_validate_json(res["message"]["content"])
+        try:
+            spec = AppSpec.model_validate_json(res["message"]["content"])
+        except ValueError as e:
+            print(f"The generated spec was invalid ({e}). Try again with a more specific description.")
+            return
         compile_app(spec)
 
     print("\nCommands: type a refinement request, 'undo', 'reset', or 'exit'")
@@ -531,7 +561,9 @@ def main(model: str = "llama3.2"):
                         "role": "system",
                         "content": (
                             "You are a deterministic JSON spec patcher. Output ONLY minimal PatchPlan operations "
-                            "to fulfill the user's request. Use exact route names from the Current Spec."
+                            "to fulfill the user's request. Use exact route names from the Current Spec. "
+                            "New identifiers must start with an ASCII letter or digit and contain only ASCII letters, "
+                            "digits, underscores, and hyphens."
                         ),
                     },
                     {
@@ -545,12 +577,18 @@ def main(model: str = "llama3.2"):
                 print("No changes matched. Try naming the exact page route (e.g. 'menu').")
                 continue
 
-            history.append(spec.model_copy(deep=True))
-            print("Applying:", [op.model_dump(exclude_none=True) for op in plan.operations])
-            spec = apply_patches(spec, plan)
-            compile_app(spec)
+            print("Planned changes:")
+            print(json.dumps([op.model_dump(exclude_none=True) for op in plan.operations], indent=2))
+            if input("Apply these changes? [y/N] ").strip().lower() not in ("y", "yes"):
+                print("Changes not applied.")
+                continue
+            previous = spec.model_copy(deep=True)
+            updated = apply_patches(spec.model_copy(deep=True), plan)
+            compile_app(updated)
+            history.append(previous)
+            spec = updated
         except Exception as e:
-            print(f"Patch skipped due to validation error: {e}")
+            print(f"Patch skipped: {e}")
 
 
 if __name__ == "__main__":

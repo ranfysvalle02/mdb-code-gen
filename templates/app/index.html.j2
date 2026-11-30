@@ -20,8 +20,8 @@
       </div>
       <div class="flex gap-1.5 ml-6">
         {% for page in pages %}
-        <a href="#{{ page.route }}" @click="route = '{{ page.route }}'"
-           :class="route === '{{ page.route }}' ? 'bg-{{ accent_color }}-600 text-white px-3.5 py-1.5 rounded-lg text-sm font-medium' : 'text-slate-600 hover:bg-slate-100 px-3.5 py-1.5 rounded-lg text-sm'">
+        <a href="#{{ page.route }}" @click="route = {{ page.route | tojson | forceescape }}"
+           :class="route === {{ page.route | tojson | forceescape }} ? 'bg-{{ accent_color }}-600 text-white px-3.5 py-1.5 rounded-lg text-sm font-medium' : 'text-slate-600 hover:bg-slate-100 px-3.5 py-1.5 rounded-lg text-sm'">
           {{ page.title }}
         </a>
         {% endfor %}
@@ -66,7 +66,7 @@
       <button @click="loadData()" class="ml-3 underline">Retry loading</button>
     </div>
     {% for page in pages %}
-    <section x-show="route === '{{ page.route }}'" x-cloak>
+    <section x-show="route === {{ page.route | tojson | forceescape }}" x-cloak>
       <div class="flex items-center justify-between mb-6">
         <h2 class="text-2xl font-bold">{{ page.title }}</h2>
         <span class="text-xs uppercase tracking-wider text-slate-400 bg-slate-200/70 px-2.5 py-1 rounded">
@@ -77,16 +77,16 @@
       {% if page.type == "dashboard" %}
         {{ ui.render_dashboard(page, pages, accent_color, brand) }}
       {% elif page.type == "crud" %}
-        <form @submit.prevent="addItem('{{ page.entity }}')" class="bg-white p-4 rounded-xl shadow-sm border border-slate-100 mb-6 flex flex-wrap gap-3">
+        <form @submit.prevent="addItem({{ page.entity | tojson | forceescape }})" class="bg-white p-4 rounded-xl shadow-sm border border-slate-100 mb-6 flex flex-wrap gap-3">
           {% for f in page.fields %}
             {% if f.input_type == "select" %}
-            <select x-model="forms['{{ page.entity }}']['{{ f.name }}']" required class="border rounded-lg px-3 py-2 bg-white text-sm">
+            <select x-model="forms[{{ page.entity | tojson | forceescape }}][{{ f.name | tojson | forceescape }}]" required class="border rounded-lg px-3 py-2 bg-white text-sm">
               <option value="" disabled>{{ f.label }}</option>
               {% for opt in f.options %}<option value="{{ opt }}">{{ opt }}</option>{% endfor %}
             </select>
             {% else %}
             <input type="{{ f.input_type }}" step="any" placeholder="{{ f.label }}"
-                   x-model="forms['{{ page.entity }}']['{{ f.name }}']" required
+                   x-model="forms[{{ page.entity | tojson | forceescape }}][{{ f.name | tojson | forceescape }}]" required
                    class="border rounded-lg px-3 py-2 flex-1 min-w-[140px] text-sm" />
             {% endif %}
           {% endfor %}

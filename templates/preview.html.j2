@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>Preview: {{ app_name }}</title>
+  <style>
+    :root { color-scheme: light; font-family: system-ui, sans-serif; color: #1e293b; background: #f8fafc; }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    header { background: white; border-bottom: 1px solid #e2e8f0; padding: 1rem 2rem; }
+    h1, h2, h3, p { margin: 0 0 .6rem; }
+    nav { display: flex; gap: 1rem; flex-wrap: wrap; margin-top: 1rem; }
+    a { color: {{ accent_dark }}; }
+    main { max-width: 72rem; margin: auto; padding: 2rem; }
+    section { scroll-margin-top: 1rem; margin-bottom: 3rem; }
+    .notice { background: #fef3c7; color: #78350f; padding: .8rem 2rem; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: 1rem; }
+    .card, .form, .column { background: white; border: 1px solid #e2e8f0; border-radius: .75rem; padding: 1rem; }
+    .form { display: flex; gap: .75rem; flex-wrap: wrap; margin-bottom: 1rem; }
+    .field { color: #64748b; border: 1px solid #cbd5e1; border-radius: .35rem; padding: .5rem; }
+    .column { background: #f1f5f9; }
+    .column .card { margin-top: .75rem; }
+    .value { overflow-wrap: anywhere; }
+    table { width: 100%; border-collapse: collapse; background: white; }
+    th, td { padding: .75rem; border: 1px solid #e2e8f0; text-align: left; overflow-wrap: anywhere; }
+    .table-wrap { overflow-x: auto; }
+  </style>
+</head>
+<body>
+  <div class="notice"><strong>Preview</strong> &mdash; read-only mock using sample data. This is not the running app.</div>
+  <header>
+    <h1>{{ app_name }}</h1>
+    <p>{{ brand.tagline }}</p>
+    <nav aria-label="Preview pages">
+      {% for page in pages %}<a href="#{{ page.route }}">{{ page.title }}</a>{% endfor %}
+    </nav>
+  </header>
+  <main>
+    {% for page in pages %}
+    <section id="{{ page.route }}">
+      <h2>{{ page.title }}</h2>
+      {% if page.type == "dashboard" %}
+      <p>{{ brand.badge_text }}</p>
+      <div class="grid">
+        {% for p in pages if p.type == "crud" %}
+        <div class="card"><a href="#{{ p.route }}">{{ p.title }}</a><p>{{ frontend_data[p.entity] | length }} sample items</p></div>
+        {% endfor %}
+      </div>
+      {% else %}
+      {% set rows = frontend_data[page.entity] %}
+      <div class="form" aria-label="Example fields, read-only">
+        {% for field in page.fields %}<span class="field">{{ field.label }}</span>{% endfor %}
+        <span class="field">+ Create Item (disabled)</span>
+      </div>
+      {% set select_fields = page.fields | selectattr("input_type", "equalto", "select") | list %}
+      {% set status = select_fields[0] if select_fields else none %}
+      {% if page.view == "kanban" and status %}
+      <div class="grid">
+        {% for option in status.options %}
+        <div class="column">
+          <h3>{{ option }}</h3>
+          {% for row in rows if row.get(status.name) == option %}
+          <div class="card">
+            {% for field in page.fields if field.name != status.name %}
+            <p class="value"><strong>{{ field.label }}:</strong> {{ row.get(field.name, "") }}</p>
+            {% endfor %}
+          </div>
+          {% endfor %}
+        </div>
+        {% endfor %}
+      </div>
+      {% elif page.view == "table" or (page.view == "kanban" and not status) %}
+      <div class="table-wrap"><table>
+        <thead><tr>{% for field in page.fields %}<th>{{ field.label }}</th>{% endfor %}</tr></thead>
+        <tbody>
+          {% for row in rows %}
+          <tr>{% for field in page.fields %}<td>{{ row.get(field.name, "") }}</td>{% endfor %}</tr>
+          {% endfor %}
+        </tbody>
+      </table></div>
+      {% else %}
+      <div class="grid">
+        {% for row in rows %}
+        <div class="card">
+          {% for field in page.fields %}
+          <p class="value"><strong>{{ field.label }}:</strong> {{ row.get(field.name, "") }}</p>
+          {% endfor %}
+        </div>
+        {% endfor %}
+      </div>
+      {% endif %}
+      {% endif %}
+    </section>
+    {% endfor %}
+  </main>
+</body>
+</html>

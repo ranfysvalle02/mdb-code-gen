@@ -1,17 +1,170 @@
 import importlib.util
+import io
 import json
 import os
 import shutil
 import subprocess
 import tempfile
 import unittest
+from html.parser import HTMLParser
 from pathlib import Path
 from unittest.mock import patch
 
-from demo import AppSpec, build_render_context, compile_app, render_app, TEMPLATE_DIR
+from demo import AppSpec, build_render_context, compile_app, main, render_app, TEMPLATE_DIR
+
+
+class ElementCollector(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.elements = []
+
+    def handle_starttag(self, tag, attrs):
+        self.elements.append((tag, dict(attrs)))
 
 
 class CompileAppTests(unittest.TestCase):
+    def test_identifiers_reject_expression_injection(self):
+        for field, hostile in [
+            ("route", "home';alert(1)//"),
+            ("entity", "items' or alert(1)"),
+            ("field", "name'] || alert(1) || ['"),
+        ]:
+            page = {"route": "home", "title": "Home", "entity": "items",
+                    "fields": [{"name": "name", "label": "Name"}]}
+            if field == "field":
+                page["fields"][0]["name"] = hostile
+            else:
+                page[field] = hostile
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "must contain only"):
+                AppSpec.model_validate({"app_name": "Test", "pages": [page]})
+        spec = AppSpec.model_validate({
+            "app_name": "Test",
+            "pages": [{"route": "Menu Items", "title": "Menu", "entity": "menu-items", "fields": [
+                {"name": "Item Name", "label": "Item Name"},
+            ]}],
+        })
+        self.assertEqual((spec.pages[0].route, spec.pages[0].entity, spec.pages[0].fields[0].name),
+                         ("menu_items", "menu-items", "item_name"))
+        untitled = AppSpec.model_validate({"app_name": "Test", "pages": [
+            {"route": "", "title": "Menu & Specials!", "type": "dashboard"},
+        ]})
+        self.assertEqual(untitled.pages[0].route, "menu_specials")
+
+    def test_failed_compile_leaves_spec_unchanged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            spec_path = Path(tmp) / "spec.json"
+            spec_path.write_text("original")
+            with patch("demo.render_preview", side_effect=RuntimeError("render failed")), \
+                 self.assertRaisesRegex(RuntimeError, "render failed"):
+                compile_app(AppSpec(app_name="Updated", pages=[]), str(Path(tmp) / "dist"), str(spec_path))
+            self.assertEqual(spec_path.read_text(), "original")
+
+    @unittest.skipUnless(shutil.which("node"), "node is required to exercise Alpine expressions")
+    def test_kanban_option_is_a_literal_in_alpine_expression(self):
+        option = """' || (globalThis.injected = true) || '" <img src=x onerror=alert(1)>"""
+        spec = AppSpec.model_validate({
+            "app_name": "Test", "pages": [{
+                "route": "tasks", "title": "Tasks", "view": "kanban",
+                "fields": [{"name": "status", "label": "Status", "input_type": "select", "options": [option]}],
+                "sample_data": [{"status": option}],
+            }],
+        })
+        parser = ElementCollector()
+        parser.feed(render_app(build_render_context(spec))["index.html"])
+        expression = next(attrs["x-show"] for _, attrs in parser.elements
+                          if "x-show" in attrs and attrs["x-show"].startswith("item["))
+        harness = """
+const assert = require('node:assert/strict');
+const [expression, option] = JSON.parse(process.argv[1]);
+globalThis.injected = false;
+const matches = new Function('item', `return (${expression});`);
+assert.equal(matches({status: option}), true);
+assert.equal(matches({status: 'different'}), false);
+assert.equal(globalThis.injected, false);
+"""
+        subprocess.run(["node", "-e", harness, json.dumps([expression, option])], check=True)
+
+    def test_preview_is_static_escaped_and_uses_shared_sample_data(self):
+        hostile = '<img src="https://example.invalid/x" onerror="alert(1)">'
+        spec = AppSpec.model_validate({
+            "app_name": hostile,
+            "pages": [
+                {"route": "home", "title": "Home", "type": "dashboard"},
+                {"route": "gallery", "title": "Gallery", "entity": "shared",
+                 "fields": [{"name": "name", "label": "Name"}], "sample_data": [{"name": hostile}]},
+                {"route": "table", "title": "Table", "view": "table", "entity": "shared",
+                 "fields": [{"name": "name", "label": "Name"}], "sample_data": [{"name": "Second"}]},
+                {"route": "board", "title": "Board", "view": "kanban",
+                 "fields": [{"name": "status", "label": "Status", "input_type": "select", "options": [hostile]}],
+                 "sample_data": [{"status": hostile}]},
+            ],
+        })
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            compile_app(spec, str(root / "dist"), str(root / "spec.json"))
+            preview = (root / "dist/preview.html").read_text()
+            parser = ElementCollector()
+            parser.feed(preview)
+            self.assertIn("read-only mock", preview)
+            self.assertNotIn(hostile, preview)
+            self.assertIn("&lt;img", preview)
+            self.assertIn("2 sample items", preview)
+            self.assertIn("Second", preview)
+            tags = {tag for tag, _ in parser.elements}
+            self.assertFalse(tags & {"script", "iframe", "img", "form", "link"})
+            for _, attrs in parser.elements:
+                self.assertFalse(any(name.startswith("on") or name in {"src", "srcdoc"} for name in attrs))
+                if "href" in attrs:
+                    self.assertTrue(attrs["href"].startswith("#"))
+            csp = next(attrs["content"] for tag, attrs in parser.elements
+                       if tag == "meta" and attrs.get("http-equiv") == "Content-Security-Policy")
+            self.assertIn("default-src 'none'", csp)
+            self.assertIn("form-action 'none'", csp)
+
+    def test_refinement_requires_confirmation_before_persisting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            spec_path = root / "spec.json"
+            spec_path.write_text(AppSpec(app_name="Original", pages=[]).model_dump_json())
+            responses = iter(["rename", "n", "rename", "yes", "exit"])
+
+            def answer(prompt):
+                result = next(responses)
+                if result == "rename":
+                    self.assertEqual(json.loads(spec_path.read_text())["app_name"], "Original")
+                return result
+
+            plan = {"operations": [{"op": "update_brand", "app_name": "Updated"}]}
+            old_cwd = Path.cwd()
+            try:
+                os.chdir(root)
+                with patch("builtins.input", side_effect=answer), \
+                     patch("demo.ollama.chat", return_value={"message": {"content": json.dumps(plan)}}), \
+                     patch("sys.stdout", new_callable=io.StringIO) as output:
+                    main()
+            finally:
+                os.chdir(old_cwd)
+            self.assertIn("Planned changes:", output.getvalue())
+            self.assertIn("Changes not applied.", output.getvalue())
+            self.assertEqual(json.loads(spec_path.read_text())["app_name"], "Updated")
+            self.assertIn("Updated", (root / "dist/preview.html").read_text())
+
+    def test_invalid_existing_spec_is_not_deleted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            spec_path = root / "spec.json"
+            original = '{"app_name": "Test", "pages": [{"route": "bad\'route", "title": "Bad"}]}'
+            spec_path.write_text(original)
+            old_cwd = Path.cwd()
+            try:
+                os.chdir(root)
+                with patch("sys.stdout", new_callable=io.StringIO) as output:
+                    main()
+            finally:
+                os.chdir(old_cwd)
+            self.assertEqual(spec_path.read_text(), original)
+            self.assertIn("is incompatible", output.getvalue())
+
     def test_compiles_seed_from_original_spec_and_searchable_fields(self):
         spec = AppSpec.model_validate({
             "app_name": " Pizza Palace! ",

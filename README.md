@@ -6,6 +6,7 @@ generate or refine `spec.json` and compile the app into:
 ```
 dist/
   index.html
+  preview.html         # standalone read-only mock
   docker-compose.yml
   .env                 # generated database password (not overwritten)
   .gitignore
@@ -15,6 +16,21 @@ dist/
   Dockerfile
   requirements.txt
 ```
+
+Open `dist/preview.html` directly in a browser to see the validated spec and
+its sample data without starting Docker, signing in, or making network
+requests. It is a read-only mock, not the running app; its layout and data may
+differ from an existing database. Compiling a new or refined spec overwrites
+the preview; refresh the browser to see it. The preview contains the spec's
+sample data, so do not share it if that data is sensitive.
+
+Refinement requests display the proposed patch operations before asking for
+confirmation. Enter `y` or `yes` to apply them; any other response leaves the
+spec unchanged. Routes, entity names, and field names must start with an ASCII
+letter or digit and contain only ASCII letters, digits, underscores, and
+hyphens. Explicit routes and field names are lowercased with spaces replaced by
+underscores; a missing route is derived from the page title. An incompatible
+existing `spec.json` is left untouched for you to correct.
 
 Run `docker compose up -d --build` in `dist/`, then open
 http://localhost:8000. The app requires sign-in: authentication is handled by
@@ -52,9 +68,13 @@ Search indexes require a suitable embedding field and must be configured
 separately.
 
 Initialization scripts run only when the database volume is first created.
-After regenerating the app, run `docker compose up -d --build` again. Existing
-database data and indexes are not updated by regeneration, and users who have
-already signed in keep their existing records.
+After regenerating the app, run `docker compose up -d --build` again to rebuild
+the running app. This does **not** migrate the existing database: initialization
+scripts do not rerun, existing collections and indexes are not updated, and
+users who have already signed in keep their existing records. In particular,
+new collections or index changes may require a separate migration or a fresh
+database volume. The standalone preview always reflects the current spec's
+sample data, not the existing database.
 To discard all local database data and re-initialize from the current spec, run
 `docker compose down -v` in `dist/`, then `docker compose up -d`. This deletes
 the Compose project's database, configuration, and search volumes.
@@ -90,12 +110,15 @@ The renderer enforces a few rules:
   an empty string.
 - `*.html.j2` templates are HTML-escaped, so app names, labels, and other spec
   text are displayed as text. Use `| tojson` for values inside `<script>`, and
+  `| tojson | forceescape` for values inside Alpine expression attributes. HTML
+  escaping alone does not make a value safe in a JavaScript expression. Use
   `| safe` only for trusted markup such as the generated SVG logo. Other
   templates, such as YAML, Python, and JavaScript, render without escaping.
 
-`app-config.json` and `.env` are written by `compile_app()` rather than
-templates: the first is serialized data, and the second is a secret that is
-created only once.
+The standalone preview uses `templates/preview.html.j2`, separately from the
+running app's templates. `app-config.json` and `.env` are written by
+`compile_app()` rather than templates: the first is serialized data, and the
+second is a secret that is created only once.
 
 ## Tests
 
