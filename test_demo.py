@@ -1,3 +1,4 @@
+import base64
 import importlib.util
 import io
 import json
@@ -5,12 +6,14 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from html.parser import HTMLParser
 from pathlib import Path
 from unittest.mock import patch
 
-from demo import AppSpec, build_render_context, compile_app, main, render_app, TEMPLATE_DIR
+from demo import AppSpec, PatchPlan, apply_patches, build_render_context, compile_app, main, render_app, TEMPLATE_DIR
 
 
 class ElementCollector(HTMLParser):
@@ -23,6 +26,31 @@ class ElementCollector(HTMLParser):
 
 
 class CompileAppTests(unittest.TestCase):
+    def test_patch_routes_use_page_normalization(self):
+        spec = AppSpec.model_validate({
+            "app_name": "Test", "pages": [{
+                "route": "Menu Items", "title": "Menu", "fields": [{"name": "name", "label": "Name"}],
+                "sample_data": [{"name": "Pizza"}],
+            }],
+        })
+        plan = PatchPlan.model_validate({"operations": [
+            {"op": "set_page_view", "route": " /MENU Items ", "view": "table"},
+            {"op": "add_field", "route": "/Menu Items", "field": {"name": "price", "label": "Price"}},
+            {"op": "add_sample_item", "route": "Menu Items", "item": {"name": "Salad"}},
+        ]})
+        updated = apply_patches(spec, plan)
+        self.assertEqual(updated.pages[0].view, "table")
+        self.assertEqual([row["name"] for row in updated.pages[0].sample_data], ["Pizza", "Salad"])
+        self.assertEqual([field.name for field in updated.pages[0].fields], ["name", "price"])
+        updated = apply_patches(updated, PatchPlan.model_validate({"operations": [
+            {"op": "remove_field", "route": "Menu Items", "field_name": "price"},
+        ]}))
+        self.assertEqual([field.name for field in updated.pages[0].fields], ["name"])
+        updated = apply_patches(updated, PatchPlan.model_validate({"operations": [
+            {"op": "remove_page", "route": "/Menu Items"},
+        ]}))
+        self.assertNotEqual(updated.pages[0].route, "menu_items")
+
     def test_identifiers_reject_expression_injection(self):
         for field, hostile in [
             ("route", "home';alert(1)//"),
@@ -354,6 +382,21 @@ const print = () => {};
                 alice_id = created.json()["_id"]
                 invalid = client.patch("/api/items", params={**items, "id": alice_id}, json={"_owner": "bob"})
                 self.assertEqual(invalid.status_code, 400)
+                with patch.object(server, "MAX_ASSET_URI_BYTES", 4):
+                    self.assertEqual(client.post("/api/items", params=items, json={"_asset_uri": "12345"}).status_code, 413)
+                    self.assertEqual(client.patch("/api/items", params={**items, "id": alice_id},
+                                                  json={"_asset_uri": "12345"}).status_code, 413)
+                    self.assertEqual(client.patch("/api/items", params={**items, "id": alice_id},
+                                                  json={"_asset_uri": "1234"}).status_code, 200)
+                    self.assertEqual(client.patch("/api/items", params={**items, "id": alice_id},
+                                                  json={"_asset_uri": 123}).status_code, 400)
+                for size, expected in ((2 * 1024 * 1024, 200), (2 * 1024 * 1024 + 1, 413)):
+                    image = "data:image/png;base64," + base64.b64encode(b"x" * size).decode()
+                    response = client.patch("/api/items", params={**items, "id": alice_id},
+                                            json={"_asset_uri": image})
+                    self.assertEqual(response.status_code, expected)
+                self.assertEqual(client.patch("/api/items", params={**items, "id": alice_id},
+                                              json={"_asset_uri": "data:image/png;base64,!!!"}).status_code, 400)
 
                 # Bob gets his own seeded rows and cannot see or touch Alice's.
                 current["uid"] = "bob"
@@ -379,6 +422,67 @@ const print = () => {};
                 self.assertEqual(client.post("/api/items", params=items, json={"name": "x"}).status_code, 401)
                 self.assertEqual(client.post("/api/reset").status_code, 401)
                 self.assertEqual(client.get("/").status_code, 200)
+
+    def test_failed_seed_can_be_retried_without_duplicates(self):
+        try:
+            import mongomock
+        except ImportError:
+            self.skipTest("mongomock is required for the generated API test")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            spec = AppSpec.model_validate({"app_name": "Test", "pages": [{
+                "route": "items", "title": "Items", "fields": [{"name": "name", "label": "Name"}],
+                "sample_data": [{"name": "One"}, {"name": "Two"}],
+            }]})
+            compile_app(spec, str(root / "dist"), str(root / "spec.json"))
+            module_spec = importlib.util.spec_from_file_location("seed_server", root / "dist/server.py")
+            server = importlib.util.module_from_spec(module_spec)
+            env = {"MONGODB_URI": "mongodb://localhost:27017",
+                   "MSTASH_API_URL": "https://m-stash.example", "MSTASH_APP_KEY": "pk_test"}
+            with patch.dict(os.environ, env), patch("pymongo.MongoClient", mongomock.MongoClient):
+                module_spec.loader.exec_module(server)
+            server.database = mongomock.MongoClient()["test"]
+            original_update = mongomock.collection.Collection.update_one
+            attempts = 0
+
+            def failing_update(collection, *args, **kwargs):
+                nonlocal attempts
+                if collection.name == "items":
+                    attempts += 1
+                    if attempts == 2:
+                        raise RuntimeError("insert failed")
+                return original_update(collection, *args, **kwargs)
+
+            with patch.object(mongomock.collection.Collection, "update_one", autospec=True,
+                              side_effect=failing_update):
+                with self.assertRaisesRegex(RuntimeError, "insert failed"):
+                    server.seed_user("alice")
+            self.assertIsNone(server.database[server.SEEDED_COLLECTION].find_one({"_id": "alice"}))
+            self.assertEqual(server.database["items"].count_documents({"_owner": "alice"}), 1)
+            server.database["items"].update_one({"_owner": "alice"}, {"$set": {"name": "Edited"}})
+            server.seed_user("alice")
+            server.seed_user("alice")
+            self.assertEqual(sorted(row["name"] for row in server.database["items"].find({"_owner": "alice"})),
+                             ["Edited", "Two"])
+            self.assertIsNotNone(server.database[server.SEEDED_COLLECTION].find_one({"_id": "alice"}))
+
+            barrier = threading.Barrier(2)
+            original_find = mongomock.collection.Collection.find_one
+
+            def concurrent_find(collection, *args, **kwargs):
+                result = original_find(collection, *args, **kwargs)
+                if collection.name == server.SEEDED_COLLECTION and args[0] == {"_id": "bob"}:
+                    barrier.wait(timeout=5)
+                return result
+
+            with patch.object(mongomock.collection.Collection, "find_one", autospec=True,
+                              side_effect=concurrent_find):
+                with ThreadPoolExecutor(max_workers=2) as executor:
+                    futures = [executor.submit(server.seed_user, "bob") for _ in range(2)]
+                    for future in futures:
+                        future.result()
+            self.assertEqual(server.database["items"].count_documents({"_owner": "bob"}), 2)
 
     @unittest.skipUnless(shutil.which("node"), "node is required to exercise the generated frontend")
     def test_frontend_requires_login_and_sends_bearer_token(self):
@@ -440,6 +544,17 @@ global.fetch = async (url, options = {}) => {
   state.forms.items.name = "New";
   await state.addItem("items");
   assert.equal(state.data.items.length, 2);
+  let readCount = 0;
+  global.FileReader = class {
+    readAsDataURL(file) { readCount++; }
+  };
+  const tooLarge = {target: {files: [{size: MAX_PHOTO_BYTES + 1}], value: "photo"}};
+  state.uploadPhoto(tooLarge, "items", 0);
+  assert.match(state.error, /2 MiB/);
+  assert.equal(tooLarge.target.value, "");
+  assert.equal(readCount, 0);
+  state.uploadPhoto({target: {files: [{size: MAX_PHOTO_BYTES}]}}, "items", 0);
+  assert.equal(readCount, 1);
   // A 401 from the backend signs the user out without a stale error banner.
   apiShouldFail401 = true;
   await state.loadData();

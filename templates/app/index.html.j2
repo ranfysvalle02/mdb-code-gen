@@ -110,6 +110,7 @@
   <script>
     const INITIAL_DATA = {{ frontend_data | tojson }};
     const STORAGE_KEY = 'm_stash_token';
+    const MAX_PHOTO_BYTES = {{ max_photo_bytes }};
 
     class MStashClient {
       constructor(config = {}) {
@@ -290,6 +291,12 @@
         uploadPhoto(event, entity, idx) {
           const file = event.target.files[0];
           if (!file) return;
+          if (file.size > MAX_PHOTO_BYTES) {
+            this.error = "Photo must be 2 MiB or smaller.";
+            event.target.value = "";
+            return;
+          }
+          this.error = "";
           const item = this.data[entity][idx];
           const reader = new FileReader();
           reader.onload = (e) => {

@@ -38,6 +38,10 @@ def slugify(value: str) -> str:
     return re.sub(r"[^a-z0-9_-]+", "_", value.strip().lower()).strip("_-")
 
 
+def normalize_route(value: str) -> str:
+    return value.strip().lstrip("/").replace(" ", "_").lower()
+
+
 class BrandSpec(BaseModel):
     tagline: str = Field(default="Crafted with precision", description="Short 3-6 word brand slogan")
     motif: MotifType = Field(default="abstract", description="Visual domain motif for synthetic SVG logo & item art")
@@ -73,7 +77,7 @@ class PageSpec(BaseModel):
     @model_validator(mode="after")
     def normalize_page(self) -> "PageSpec":
         # 1. Normalize route slug ("/ menu" -> "menu", "/" -> "home")
-        cleaned_route = self.route.strip().lstrip("/").replace(" ", "_").lower()
+        cleaned_route = normalize_route(self.route)
         self.route = cleaned_route or slugify(self.title) or "home"
         validate_identifier(self.route, "Route")
 
@@ -385,17 +389,17 @@ def apply_patches(spec: AppSpec, plan: PatchPlan) -> AppSpec:
             spec.pages.append(op.page)
 
         elif isinstance(op, RemovePageOp):
-            target = op.route.strip().lstrip("/").lower()
+            target = normalize_route(op.route)
             spec.pages = [p for p in spec.pages if p.route != target]
 
         elif isinstance(op, SetPageViewOp):
-            target = op.route.strip().lstrip("/").lower()
+            target = normalize_route(op.route)
             for p in spec.pages:
                 if p.route == target:
                     p.view = op.view
 
         elif isinstance(op, AddFieldOp):
-            target = op.route.strip().lstrip("/").lower()
+            target = normalize_route(op.route)
             for p in spec.pages:
                 if p.route == target:
                     p.fields = [f for f in p.fields if f.name != op.field.name]
@@ -404,7 +408,7 @@ def apply_patches(spec: AppSpec, plan: PatchPlan) -> AppSpec:
                         row[op.field.name] = op.default_sample_value
 
         elif isinstance(op, RemoveFieldOp):
-            target = op.route.strip().lstrip("/").lower()
+            target = normalize_route(op.route)
             for p in spec.pages:
                 if p.route == target:
                     p.fields = [f for f in p.fields if f.name != op.field_name]
@@ -412,7 +416,7 @@ def apply_patches(spec: AppSpec, plan: PatchPlan) -> AppSpec:
                         row.pop(op.field_name, None)
 
         elif isinstance(op, AddSampleItemOp):
-            target = op.route.strip().lstrip("/").lower()
+            target = normalize_route(op.route)
             for p in spec.pages:
                 if p.route == target:
                     p.sample_data.append(op.item)
@@ -452,6 +456,7 @@ def build_render_context(spec: AppSpec) -> dict:
         mstash_app_key=MSTASH_APP_KEY,
         atlas_image=ATLAS_LOCAL_IMAGE,
         accent_dark=PALETTES[spec.accent_color][3],
+        max_photo_bytes=2 * 1024 * 1024,
     )
     return context
 

@@ -1,0 +1,4 @@
+-r requirements.txt
+-r templates/app/requirements.txt.j2
+httpx>=0.27,<1
+mongomock>=4.1,<5

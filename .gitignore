@@ -3,5 +3,6 @@ dist/
 spec.json
 
 __pycache__/
+.venv/
 *.pyc
 .DS_Store

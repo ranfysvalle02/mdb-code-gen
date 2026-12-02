@@ -1,5 +1,20 @@
 # mdb-code-gen
 
+## Setup
+
+Install Python 3.10 or newer and [Ollama](https://ollama.com/), then run:
+
+```sh
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+ollama pull llama3.2
+python demo.py
+```
+
+Ollama must be running when generating or refining a spec. Docker and Docker
+Compose are required to run the generated app.
+
 The generator uses Ollama, Pydantic 2, and Jinja2. Run `python demo.py` to
 generate or refine `spec.json` and compile the app into:
 
@@ -44,10 +59,15 @@ each token server-side against `/v1/auth/verify` and fails closed, so all
 
 Every record belongs to the verified m-stash user who created it. On a user's
 first sign-in, the backend gives them a private copy of the generated sample
-data. Users can only list, update, and delete their own records; requests for
-another user's record return 404. Create and update accept only the fields
-defined in the spec (plus the uploaded photo). Reset Demo restores only the
-current user's data to the sample data.
+data. If seeding fails, a later request retries it without duplicating rows
+already inserted. Users marked as seeded by an older version are not retried;
+they can use Reset Demo to restore their sample data. Users can only list,
+update, and delete their own records; requests for another user's record return
+404. Create and update accept only the fields defined in the spec (plus the
+uploaded photo). Reset Demo restores only the current user's data to the sample
+data. Uploaded photos are limited to 2 MiB. The API enforces that limit for
+base64 data URIs and also limits any encoded asset URI to 2,797,228 bytes,
+allowing 1,024 bytes of data-URI overhead.
 
 Override the m-stash deployment at generation time with the `MSTASH_API_URL`
 and `MSTASH_APP_KEY` environment variables when running `python demo.py`.
@@ -122,5 +142,7 @@ second is a secret that is created only once.
 
 ## Tests
 
-Run `python -m unittest test_demo`. The generated-API test uses `mongomock`
-and is skipped when it is not installed.
+Install test dependencies with `python -m pip install -r requirements-dev.txt`,
+then run `python -m unittest test_demo`. Node.js is required for the generated
+JavaScript tests; the generated-API test uses `mongomock`. Tests requiring
+either dependency are skipped when it is unavailable.

@@ -1,6 +1,7 @@
 import base64
 import binascii
 import copy
+import hashlib
 import json
 import os
 import threading
@@ -78,6 +79,8 @@ def verify_token(authorization: Optional[str] = Header(default=None)) -> str:
 app = FastAPI()
 api = APIRouter(prefix="/api")
 SEEDED_COLLECTION = "_seeded_users"
+MAX_PHOTO_BYTES = {{ max_photo_bytes }}
+MAX_ASSET_URI_BYTES = 4 * ((MAX_PHOTO_BYTES + 2) // 3) + 1024
 
 
 def owned_sample_rows(config: dict, uid: str) -> list:
@@ -85,22 +88,38 @@ def owned_sample_rows(config: dict, uid: str) -> list:
 
 
 def seed_user(uid: str) -> None:
-    """Gives a user their own copy of the sample data exactly once."""
-    result = database[SEEDED_COLLECTION].update_one(
-        {"_id": uid}, {"$setOnInsert": {"seeded": True}}, upsert=True
-    )
-    if result.upserted_id is None:
+    """Retry incomplete seeding without duplicating already inserted rows."""
+    if database[SEEDED_COLLECTION].find_one({"_id": uid}):
         return
     for name, config in COLLECTIONS.items():
-        rows = owned_sample_rows(config, uid)
-        if rows:
-            database[name].insert_many(rows)
+        for index, row in enumerate(owned_sample_rows(config, uid)):
+            key = json.dumps([uid, name, index], ensure_ascii=True).encode("utf-8")
+            seed_id = "seed:" + hashlib.sha256(key).hexdigest()
+            row["_id"] = seed_id
+            database[name].update_one({"_id": seed_id}, {"$setOnInsert": row}, upsert=True)
+    database[SEEDED_COLLECTION].update_one(
+        {"_id": uid}, {"$setOnInsert": {"seeded": True}}, upsert=True
+    )
 
 
 def validate_fields(collection: str, payload: dict) -> None:
     allowed = set(COLLECTIONS[collection]["fields"]) | {"_asset_uri"}
     if not payload or any(key not in allowed for key in payload):
         raise HTTPException(status_code=400, detail="Invalid fields")
+    if "_asset_uri" in payload:
+        asset = payload["_asset_uri"]
+        if not isinstance(asset, str):
+            raise HTTPException(status_code=400, detail="Invalid asset URI")
+        if len(asset.encode("utf-8")) > MAX_ASSET_URI_BYTES:
+            raise HTTPException(status_code=413, detail="Photo is too large")
+        header, separator, content = asset.partition(",")
+        if separator and header.lower().startswith("data:") and header.lower().endswith(";base64"):
+            try:
+                photo = base64.b64decode(content, validate=True)
+            except (ValueError, binascii.Error):
+                raise HTTPException(status_code=400, detail="Invalid photo data")
+            if len(photo) > MAX_PHOTO_BYTES:
+                raise HTTPException(status_code=413, detail="Photo is too large")
 
 
 def collection_for(name: str):
